@@ -14,6 +14,7 @@ import type { ProviderTimelineEvent } from '../../native-chat/agent-session-time
 import { replacementPatch } from '../../native-chat/agent-session-timeline/provider-timeline-replacement-patch'
 import { piRpcMessageEventSchema, piRpcToolEventSchema } from './rpc-protocol'
 import type { PiRpcContextUsage } from './rpc-context-usage'
+import { piTodoTaskList } from './pi-todo-task-list'
 
 const resultSchema = lazyZodSchema(() =>
   z.object({
@@ -195,6 +196,8 @@ export class PiRpcMessages {
     const state =
       event.type === 'tool_execution_end' ? (event.isError ? 'failed' : 'completed') : 'running'
     const input = event.args === undefined ? held?.input : event.args
+    const taskList =
+      state === 'completed' ? piTodoTaskList(event.toolName, event.result) : undefined
     const body: AgentJournalToolCallItem = {
       kind: 'tool-call',
       name: event.toolName,
@@ -208,6 +211,7 @@ export class PiRpcMessages {
               : boundToolInput(input, JOURNAL_RUNNING_PREVIEW_LIMITS)
             : input,
       state,
+      ...(taskList ? { taskList } : {}),
       ...(output === undefined
         ? previous?.output
           ? { output: previous.output }

@@ -88,6 +88,10 @@ export type NativeChatToolFoldKind =
   | 'boundary'
 
 export function nativeChatToolFoldKind(message: NativeChatMessage): NativeChatToolFoldKind {
+  const [block] = message.blocks
+  if (message.role === 'system' && block?.type === 'text' && !block.text && block.taskList) {
+    return 'pass'
+  }
   if (message.unpairedToolResults) {
     return 'orphan'
   }

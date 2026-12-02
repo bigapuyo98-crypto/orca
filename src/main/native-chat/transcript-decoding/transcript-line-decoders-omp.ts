@@ -14,15 +14,25 @@ import { extractString } from '../../../shared/text/trimmed-string'
 import { parseJsonObject } from '../../ai-vault/parsing/session-json-object'
 import { timestampMs } from '../../ai-vault/parsing/session-record-time'
 import { toolResultOutput } from './transcript-record-blocks'
+import { piTodoTaskList } from '../../pi/rpc/pi-todo-task-list'
 
 export function decodeOmpTranscriptLine(
   line: string,
   fallbackId: string
 ): NativeChatMessage | null {
   const record = parseJsonObject(line)
+  return record && decodePiFamilyTranscriptRecord(record, fallbackId, 'omp')
+}
+
+export function decodePiFamilyTranscriptRecord(
+  record: Record<string, unknown>,
+  fallbackId: string,
+  agent: 'pi' | 'omp'
+): NativeChatMessage | null {
   if (
-    !record ||
-    (record.type !== 'message' && record.type !== 'custom_message' && record.type !== 'compaction')
+    record.type !== 'message' &&
+    record.type !== 'custom_message' &&
+    record.type !== 'compaction'
   ) {
     return null
   }
@@ -55,6 +65,11 @@ export function decodeOmpTranscriptLine(
   const role = extractString(message.role)
 
   if (role === 'toolResult') {
+    const callId = agent === 'pi' ? extractString(message.toolCallId) : undefined
+    const taskList =
+      agent === 'pi' && message.isError !== true
+        ? piTodoTaskList(message.toolName, message)
+        : undefined
     return {
       id,
       role: 'tool',
@@ -62,6 +77,8 @@ export function decodeOmpTranscriptLine(
         {
           type: 'tool-result',
           output: toolResultOutput(message.content),
+          ...(callId ? { callId } : {}),
+          ...(taskList ? { taskList, taskListFallback: true } : {}),
           ...(message.isError === true ? { isError: true } : {})
         }
       ],
@@ -99,7 +116,7 @@ export function decodeOmpTranscriptLine(
   if ((role === 'custom' || role === 'hookMessage') && message.display !== true) {
     return null
   }
-  const blocks = ompContentBlocks(message.content)
+  const blocks = ompContentBlocks(message.content, agent)
   if (blocks.length === 0) {
     // Empty aborted messages still need interruption status; preserve any partial content otherwise.
     return role === 'assistant' && message.stopReason === 'aborted'
@@ -219,7 +236,7 @@ function ompCustomMessageBlocks(record: Record<string, unknown>): NativeChatBloc
     : [{ type: 'text', text: lines.join('\n'), presentation: NATIVE_CHAT_ADVISOR_PRESENTATION }]
 }
 
-function ompContentBlocks(content: unknown): NativeChatBlock[] {
+function ompContentBlocks(content: unknown, agent: 'pi' | 'omp' = 'omp'): NativeChatBlock[] {
   if (typeof content === 'string') {
     return content.trim() ? [{ type: 'text', text: content }] : []
   }
@@ -228,7 +245,7 @@ function ompContentBlocks(content: unknown): NativeChatBlock[] {
   }
   const blocks: NativeChatBlock[] = []
   for (const item of content) {
-    const block = ompContentBlock(asRecord(item))
+    const block = ompContentBlock(asRecord(item), agent)
     if (block) {
       blocks.push(block)
     }
@@ -236,7 +253,10 @@ function ompContentBlocks(content: unknown): NativeChatBlock[] {
   return blocks
 }
 
-function ompContentBlock(record: Record<string, unknown> | null): NativeChatBlock | null {
+function ompContentBlock(
+  record: Record<string, unknown> | null,
+  agent: 'pi' | 'omp'
+): NativeChatBlock | null {
   if (!record) {
     return null
   }
@@ -251,7 +271,8 @@ function ompContentBlock(record: Record<string, unknown> | null): NativeChatBloc
     }
     case 'toolCall': {
       const name = extractString(record.name) ?? 'tool'
-      return { type: 'tool-call', name, input: record.arguments }
+      const callId = agent === 'pi' ? extractString(record.id) : undefined
+      return { type: 'tool-call', name, input: record.arguments, ...(callId ? { callId } : {}) }
     }
     case 'image': {
       const data = extractString(record.data)

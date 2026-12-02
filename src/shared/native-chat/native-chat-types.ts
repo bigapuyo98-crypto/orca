@@ -26,6 +26,7 @@ import type {
 } from '../agent-session/journal/agent-session-journal-types'
 import type { AgentType } from '../agent-status/contracts/agent-status-types'
 import type { NativeChatToolMetadata } from './tools/native-chat-tool-identity'
+import type { NativeChatTaskList } from './input/task-lists/native-chat-task-list'
 import type {
   AgentJournalAutomationSavedItem,
   AgentJournalWaitEndedItem,
@@ -57,6 +58,7 @@ export type NativeChatRole = (typeof NATIVE_CHAT_ROLES)[number]
 export type NativeChatTextBlock = {
   type: 'text'
   text: string
+  taskList?: NativeChatTaskList
   /** Optional journal display hints; readers narrow only the values they know. */
   presentation?: string
   contextClear?: AgentSessionProviderContextBoundary
@@ -123,6 +125,8 @@ export type NativeChatEditPatch = {
 export type NativeChatToolResultBlock = {
   type: 'tool-result'
   output: string
+  taskList?: NativeChatTaskList
+  taskListFallback?: true
   isError?: boolean
   /** The call this result answers, when the producer knows it; otherwise pairing is positional. */
   callId?: string

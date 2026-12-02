@@ -15,7 +15,7 @@ import type { UnreadAgentSessionFailureFact } from '../failures/agent-session-fa
 import type { AgentSessionFailureRowWords } from '../failures/agent-session-failure-words'
 import type { AgentSessionQuestionAnswer } from '../requests/prompts/agent-session-question-answer'
 import type { AgentJournalTurnOutcome } from '../../agent-status/lifecycle/agent-turn-outcome'
-import type { NativeChatToolMetadata } from '../../native-chat/tools/native-chat-tool-identity'
+import type { AgentJournalToolCallItem } from './agent-session-journal-tool-call'
 import type { AgentSessionContextUsage } from '../conversation-context/agent-session-context-usage'
 import type { NativeChatBlock, NativeChatRole } from '../../native-chat/native-chat-types'
 import type { AgentMessageSource } from './agent-session-message-source'
@@ -102,18 +102,7 @@ export type AgentJournalToolCallState = 'running' | 'completed' | 'failed'
 export const AGENT_JOURNAL_TOOL_CALL_ENDINGS = ['interrupted', 'unverifiable'] as const
 export type AgentJournalToolCallEnding = (typeof AGENT_JOURNAL_TOOL_CALL_ENDINGS)[number]
 
-export type AgentJournalToolCallItem = NativeChatToolMetadata & {
-  kind: 'tool-call'
-  name: string
-  input: unknown
-  /** Provider-supplied identity within this item stream; optional for mixed-version peers. */
-  callId?: string
-  state: AgentJournalToolCallState
-  /** Only beside `state: 'failed'`, which builds that predate it read as they always did. Read
-   *  both through `agentJournalToolCallLifecycle`. */
-  endedAs?: AgentJournalToolCallEnding
-  output?: AgentJournalBoundedPayload
-}
+export type { AgentJournalToolCallItem } from './agent-session-journal-tool-call'
 
 export type AgentJournalDiffItem = {
   kind: 'diff'

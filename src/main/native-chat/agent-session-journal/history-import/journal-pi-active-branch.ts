@@ -4,9 +4,11 @@ import type { NativeChatMessage } from '../../../../shared/native-chat/native-ch
 import { parseJsonObject } from '../../../ai-vault/parsing/session-json-object'
 import { timestampMs } from '../../../ai-vault/parsing/session-record-time'
 import { asRecord } from '../../../ai-vault/parsing/session-record-fields'
+import { piTodoStateEntry, piTodoHistoryResult } from '../../../pi/rpc/pi-todo-task-list'
+import type { NativeChatTaskList } from '../../../../shared/native-chat/input/task-lists/native-chat-task-list'
 
 import Database from '../../../sqlite/sync-database'
-import { decodeOmpTranscriptLine } from '../../transcript-decoding/transcript-line-decoders-omp'
+import { decodePiFamilyTranscriptRecord } from '../../transcript-decoding/transcript-line-decoders-omp'
 
 function closePiImportDatabase(db: Database.Database | null): void {
   try {
@@ -43,6 +45,7 @@ export function createPiTranscriptCollector<T>(
         parent_id TEXT,
         type TEXT,
         first_kept_id TEXT,
+        todo_source TEXT,
         raw_line TEXT NOT NULL,
         fallback_id TEXT NOT NULL,
         line_index INTEGER NOT NULL,
@@ -51,8 +54,8 @@ export function createPiTranscriptCollector<T>(
       CREATE INDEX entries_branch_depth ON entries(branch_depth) WHERE branch_depth IS NOT NULL;
     `)
     insert = db.prepare(`INSERT INTO entries
-      (id, file_index, parent_id, type, first_kept_id, raw_line, fallback_id, line_index)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      (id, file_index, parent_id, type, first_kept_id, todo_source, raw_line, fallback_id, line_index)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     byFileIndex = db.prepare('SELECT id FROM entries WHERE file_index = ?')
     db.exec('BEGIN')
   } catch (error) {
@@ -97,6 +100,7 @@ export function createPiTranscriptCollector<T>(
           parentId,
           typeof record.type === 'string' ? record.type : null,
           typeof firstKeptId === 'string' ? firstKeptId : null,
+          piTodoStateEntry(record) ? 'state' : piTodoHistoryResult(record) ? 'result' : null,
           line,
           fallbackId,
           lineIndex
@@ -122,13 +126,16 @@ export function createPiTranscriptCollector<T>(
         return
       }
       const byId = db.prepare(
-        'SELECT parent_id, type, first_kept_id, branch_depth FROM entries WHERE id = ?'
+        `SELECT parent_id, type, first_kept_id, branch_depth, todo_source,
+          CASE WHEN todo_source IS NOT NULL THEN raw_line END AS todo_line FROM entries WHERE id = ?`
       )
       const mark = db.prepare('UPDATE entries SET branch_depth = ? WHERE id = ?')
       let currentId: string | null = leafId
       let depth = 0
       let compactionDepth: number | null = null
       let firstKeptId: string | null = null
+      let todoState: { line: string; depth: number } | undefined
+      let todoResult: { line: string; depth: number } | undefined
       db.exec('BEGIN')
       while (currentId !== null) {
         const row = byId.get(currentId)
@@ -139,6 +146,13 @@ export function createPiTranscriptCollector<T>(
           throw new Error('Pi session branch contains a cycle')
         }
         mark.run(depth, currentId)
+        if (typeof row.todo_line === 'string') {
+          if (row.todo_source === 'state') {
+            todoState ??= { line: row.todo_line, depth }
+          } else {
+            todoResult ??= { line: row.todo_line, depth }
+          }
+        }
         if (compactionDepth === null && row.type === 'compaction') {
           compactionDepth = depth
           firstKeptId = typeof row.first_kept_id === 'string' ? row.first_kept_id : null
@@ -153,7 +167,11 @@ export function createPiTranscriptCollector<T>(
       const selected = db.prepare(`SELECT raw_line, fallback_id, line_index FROM entries
         WHERE branch_depth IS NOT NULL AND branch_depth >= ? AND branch_depth <= ?
         ORDER BY branch_depth DESC`)
-      const emit = async (from: number, through: number): Promise<void> => {
+      const emit = async (
+        from: number,
+        through: number,
+        taskList?: NativeChatTaskList
+      ): Promise<void> => {
         let processedRows = 0
         let processedBytes = 0
         let sliceStartedAt = performance.now()
@@ -167,7 +185,7 @@ export function createPiTranscriptCollector<T>(
           }
           processedRows += 1
           processedBytes += Buffer.byteLength(row.raw_line, 'utf8')
-          const message = decodePiSessionEntryLine(row.raw_line, row.fallback_id)
+          const message = decodePiSessionEntryLine(row.raw_line, row.fallback_id, taskList)
           if (message) {
             keep(toItem(message, identify(row.raw_line, row.line_index)))
           }
@@ -187,8 +205,13 @@ export function createPiTranscriptCollector<T>(
         await emit(0, depth - 1)
         return
       }
-      await emit(compactionDepth, compactionDepth)
       const kept = firstKeptId === null ? undefined : byId.get(firstKeptId)
+      const keptDepth = typeof kept?.branch_depth === 'number' ? kept.branch_depth : 0
+      await emit(
+        compactionDepth,
+        compactionDepth,
+        clippedPiTaskList(todoState ?? todoResult, Math.max(compactionDepth, keptDepth))
+      )
       if (typeof kept?.branch_depth === 'number' && kept.branch_depth > compactionDepth) {
         await emit(compactionDepth + 1, kept.branch_depth)
       }
@@ -206,28 +229,47 @@ export function createPiTranscriptCollector<T>(
   }
 }
 
+function clippedPiTaskList(
+  latest: { line: string; depth: number } | undefined,
+  keptDepth: number
+): NativeChatTaskList | undefined {
+  // 自定义条目在变更提交时写入，迟到的工具结果可能携带旧状态。
+  if (!latest || latest.depth <= keptDepth) {
+    return undefined
+  }
+  const record = parseJsonObject(latest.line)
+  return record ? (piTodoStateEntry(record) ?? piTodoHistoryResult(record)) : undefined
+}
+
 /** Preserve branch/compaction summaries; skip system prompts and reuse the OMP decoder otherwise. */
 export function decodePiSessionEntryLine(
   line: string,
-  fallbackId: string
+  fallbackId: string,
+  clippedTaskList?: NativeChatTaskList
 ): NativeChatMessage | null {
   const record = parseJsonObject(line)
   if (!record) {
     return null
   }
   if (record.type === 'compaction' || record.type === 'branch_summary') {
-    return piSummaryMessage(record, fallbackId)
+    return piSummaryMessage(record, fallbackId, clippedTaskList)
+  }
+  if (record.type === 'custom') {
+    const state = piTodoStateEntry(record)
+    return state ? piSummaryMessage(record, fallbackId, state) : null
   }
   return asRecord(record.message)?.role === 'system'
     ? null
-    : decodeOmpTranscriptLine(line, fallbackId)
+    : decodePiFamilyTranscriptRecord(record, fallbackId, 'pi')
 }
 
 function piSummaryMessage(
   record: Record<string, unknown>,
-  fallbackId: string
+  fallbackId: string,
+  taskList?: NativeChatTaskList
 ): NativeChatMessage | null {
-  const summary = typeof record.summary === 'string' ? record.summary : ''
+  const summary =
+    record.type !== 'custom' && typeof record.summary === 'string' ? record.summary : ''
   if (record.type === 'branch_summary' && !summary) {
     return null
   }
@@ -235,7 +277,7 @@ function piSummaryMessage(
   return {
     id: typeof record.id === 'string' ? record.id : fallbackId,
     role: 'system',
-    blocks: [{ type: 'text', text: summary }],
+    blocks: [{ type: 'text', text: summary, ...(taskList ? { taskList } : {}) }],
     timestamp: Number.isFinite(timestamp) ? timestamp : null,
     source: 'transcript'
   }

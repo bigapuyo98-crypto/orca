@@ -22,6 +22,8 @@ import type {
 } from './agent-session-journal-types'
 import { AGENT_JOURNAL_PROMPT_INTENTS } from './agent-session-journal-types'
 
+import { TaskList, ToolResultBlock } from './agent-session-journal-tool-call'
+
 const ToolMetadata = {
   mcpIdentity: z.object({ server: z.string(), tool: z.string() }).optional(),
   exitCode: z.number().int().optional(),
@@ -41,6 +43,7 @@ const Block = openDiscriminatedUnion(
     z.object({
       type: z.literal('text'),
       text: z.string(),
+      taskList: TaskList.optional(),
       presentation: z.string().optional(),
       tone: z.string().optional(),
       providerFrame: ProviderFrame.optional()
@@ -53,11 +56,7 @@ const Block = openDiscriminatedUnion(
       callId: ProviderCallId.optional(),
       ...ToolMetadata
     }),
-    z.object({
-      type: z.literal('tool-result'),
-      output: z.string(),
-      isError: z.boolean().optional()
-    }),
+    ToolResultBlock,
     z.object({
       type: z.literal('image-ref'),
       path: z.string().optional(),
@@ -202,7 +201,8 @@ const KnownItemBody = z.discriminatedUnion('kind', [
     state: z.string().min(1),
     // Open like `state`: an ending a newer build writes reads as the `state` beside it.
     endedAs: z.string().min(1).optional(),
-    output: BoundedPayload.optional()
+    output: BoundedPayload.optional(),
+    taskList: TaskList.optional()
   }),
   z.object({
     kind: z.literal('diff'),
